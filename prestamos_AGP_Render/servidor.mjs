@@ -1,27 +1,35 @@
+
 /* ============================================================
    servidor.mjs · Préstamos del laboratorio
-   Actividad 8 · Servidor web local con Node.js
-   Entrega al navegador los archivos de la carpeta public.
+   Servidor web local y en la nube con Node.js
    ============================================================ */
 
 // ===== SECCIÓN 1 · MÓDULOS DE NODE =====
-// import trae herramientas que ya vienen incluidas en Node.js (no se instalan).
-import http from 'node:http';                     // crea el servidor web
-import { readFile } from 'node:fs/promises';      // lee archivos del disco
-import path from 'node:path';                     // arma rutas de carpetas
-import { randomUUID } from 'node:crypto';         // NUEVO (A10) · genera identificadores únicos
-import { atenderApi, enviarJSON, leerJSON } from './api.mjs';   // NUEVO (A10) · nuestra API
+import http from 'node:http';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { atenderApi, enviarJSON, leerJSON } from './api.mjs';
 
 // ===== SECCIÓN 2 · CONFIGURACIÓN =====
-// Puerto: la "puerta" por la que el navegador entra al servidor.
+
+// Cargar el archivo .env si existe.
+// Permite funcionar en Render sin necesitar dicho archivo.
+try {
+  process.loadEnvFile();
+} catch (error) {
+  if (error.code !== 'ENOENT') {
+    throw error;
+  }
+}
+
+// Puerto compatible con Render y servidor local.
 const PUERTO = Number(process.env.PORT || 3000);
 
-
-// Carpeta pública: SOLO lo que está aquí se entrega al navegador.
-// import.meta.dirname = carpeta donde está este archivo (prestamos).
+// Carpeta pública.
 const CARPETA_PUBLICA = path.join(import.meta.dirname, 'public');
 
-// Tipos de contenido: le dicen al navegador qué clase de archivo recibe.
+// Tipos de contenido.
 const TIPOS = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -32,7 +40,7 @@ const TIPOS = {
   '.ico': 'image/x-icon'
 };
 
-// Página que se envía cuando el archivo pedido no existe (Paso 7).
+// Página de error 404.
 const PAGINA_404 = `<!doctype html>
 <html lang="es">
 <head>
@@ -52,130 +60,200 @@ const PAGINA_404 = `<!doctype html>
 </body>
 </html>`;
 
-// NUEVO (A10) · La clave del encargado se lee del archivo .env (nunca se escribe aquí).
-process.loadEnvFile();
+// Contraseña del encargado.
+// Se obtiene del archivo .env o de las variables de Render.
 const CLAVE_ENCARGADO = process.env.CLAVE_ENCARGADO;
+
 if (!CLAVE_ENCARGADO) {
-  console.log('Falta CLAVE_ENCARGADO en el archivo .env');
+  console.log('Falta configurar CLAVE_ENCARGADO');
   process.exit(1);
 }
 
-// NUEVO (A10) · Sesiones activas: identificadores de quien ya entró con la clave.
+// Sesiones activas.
 const sesiones = new Set();
 
-// Comprobación: si ves la carpeta en la terminal, la configuración está bien.
 console.log('Carpeta pública:', CARPETA_PUBLICA);
 
 // ===== SECCIÓN 3 · FUNCIONES =====
-// Envía la respuesta: código de estado, tipo de contenido y el contenido.
+
+// Enviar respuesta al navegador.
 function responder(respuesta, codigo, tipo, contenido) {
   respuesta.writeHead(codigo, { 'Content-Type': tipo });
   respuesta.end(contenido);
 }
 
-// Bitácora: escribe en la terminal cada petición atendida.
+// Registrar las peticiones.
 function registrar(codigo, metodo, ruta) {
   const hora = new Date().toLocaleTimeString('es-MX');
   console.log(`[${hora}] ${codigo} ${metodo} ${ruta}`);
 }
 
-// NUEVO (A10) · Busca la cookie "sesion" que el navegador envía en cada petición.
+// Buscar la cookie de sesión.
 function leerSesion(peticion) {
-  const galletas = (peticion.headers.cookie ?? '').split(';');   // "sesion=abc; otra=xyz"
+  const galletas = (peticion.headers.cookie ?? '').split(';');
+
   for (const galleta of galletas) {
-    const partes = galleta.trim().split('=');                     // ["sesion", "abc"]
+    const partes = galleta.trim().split('=');
+
     if (partes[0] === 'sesion') {
       return partes[1];
     }
   }
-  return '';                                                      // no trae sesión
+
+  return '';
 }
 
-// NUEVO (A10) · true si la cookie corresponde a una sesión activa.
+// Comprobar si existe una sesión activa.
 function tieneSesion(peticion) {
   return sesiones.has(leerSesion(peticion));
 }
 
 // ===== SECCIÓN 4 · ATENDER CADA PETICIÓN =====
-// Esta función se ejecuta CADA VEZ que el navegador pide algo.
+
 const servidor = http.createServer(async (peticion, respuesta) => {
   try {
-    // --- 4.1 LEER la ruta que pidió el navegador ---
-    const direccion = new URL(peticion.url, `http://localhost:${PUERTO}`);
+
+    // --- 4.1 LEER LA RUTA ---
+
+    const direccion = new URL(
+      peticion.url,
+      `http://localhost:${PUERTO}`
+    );
+
     let ruta = decodeURIComponent(direccion.pathname);
+
     if (ruta === '/') {
-      ruta = '/index.html';                     // la raíz abre la página principal
+      ruta = '/index.html';
     }
 
-    // --- 4.1-A SESIÓN del encargado (A10 · apoyo docente) ---
-    // Entrar: si la clave coincide, se crea una sesión y se envía en una cookie.
+    // --- 4.1-A SESIÓN DEL ENCARGADO ---
+
+    // Iniciar sesión.
     if (ruta === '/api/entrar' && peticion.method === 'POST') {
+
       const datos = await leerJSON(peticion);
+
       if (datos.clave !== CLAVE_ENCARGADO) {
-        enviarJSON(respuesta, 401, { error: 'Clave incorrecta.' });
+        enviarJSON(respuesta, 401, {
+          error: 'Clave incorrecta.'
+        });
+
         registrar(401, peticion.method, ruta);
         return;
       }
+
       const id = randomUUID();
       sesiones.add(id);
-      respuesta.setHeader('Set-Cookie', `sesion=${id}; HttpOnly; SameSite=Strict; Path=/`);
+
+      respuesta.setHeader(
+        'Set-Cookie',
+        `sesion=${id}; HttpOnly; SameSite=Strict; Path=/`
+      );
+
       enviarJSON(respuesta, 200, { activa: true });
       registrar(200, peticion.method, ruta);
       return;
     }
-    // Salir: se borra la sesión del servidor y la cookie del navegador.
+
+    // Cerrar sesión.
     if (ruta === '/api/salir' && peticion.method === 'POST') {
+
       sesiones.delete(leerSesion(peticion));
-      respuesta.setHeader('Set-Cookie', 'sesion=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
+
+      respuesta.setHeader(
+        'Set-Cookie',
+        'sesion=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'
+      );
+
       enviarJSON(respuesta, 200, { activa: false });
       registrar(200, peticion.method, ruta);
       return;
     }
-    // Estado: app.js pregunta al abrir la página si ya hay sesión.
+
+    // Comprobar el estado de la sesión.
     if (ruta === '/api/sesion') {
-      enviarJSON(respuesta, 200, { activa: tieneSesion(peticion) });
+
+      enviarJSON(respuesta, 200, {
+        activa: tieneSesion(peticion)
+      });
+
       registrar(200, peticion.method, ruta);
       return;
     }
 
-    // --- 4.1-B API PROTEGIDA: sin sesión no hay datos (401) ---
+    // --- 4.1-B API PROTEGIDA ---
+
     if (ruta.startsWith('/api/')) {
+
       if (!tieneSesion(peticion)) {
-        enviarJSON(respuesta, 401, { error: 'Primero inicia sesión.' });
+
+        enviarJSON(respuesta, 401, {
+          error: 'Primero inicia sesión.'
+        });
+
         registrar(401, peticion.method, ruta);
         return;
       }
-      const codigo = await atenderApi(peticion, respuesta, ruta);
+
+      const codigo = await atenderApi(
+        peticion,
+        respuesta,
+        ruta
+      );
+
       registrar(codigo, peticion.method, ruta);
       return;
     }
 
-    // --- 4.2 UBICAR el archivo dentro de public ---
+    // --- 4.2 UBICAR EL ARCHIVO ---
+
     const archivo = path.join(CARPETA_PUBLICA, ruta);
 
-    // Seguridad (Paso 8): si la ruta intenta salir de public, se rechaza (403).
+    // Evitar el acceso a archivos privados.
     if (!archivo.startsWith(CARPETA_PUBLICA + path.sep)) {
-      responder(respuesta, 403, 'text/plain; charset=utf-8', '403 · Acceso prohibido');
+
+      responder(
+        respuesta,
+        403,
+        'text/plain; charset=utf-8',
+        '403 · Acceso prohibido'
+      );
+
       registrar(403, peticion.method, ruta);
       return;
     }
 
-    // --- 4.3 LEER el archivo y ENVIARLO (200) ---
+    // --- 4.3 LEER Y ENVIAR EL ARCHIVO ---
+
     const contenido = await readFile(archivo);
-    const tipo = TIPOS[path.extname(archivo)] ?? 'application/octet-stream';
+
+    const tipo =
+      TIPOS[path.extname(archivo)] ??
+      'application/octet-stream';
+
     responder(respuesta, 200, tipo, contenido);
     registrar(200, peticion.method, ruta);
 
   } catch {
-    // --- 4.4 NO EXISTE: responder 404 (Paso 7) ---
-    responder(respuesta, 404, 'text/html; charset=utf-8', PAGINA_404);
+
+    // --- 4.4 ERROR 404 ---
+
+    responder(
+      respuesta,
+      404,
+      'text/html; charset=utf-8',
+      PAGINA_404
+    );
+
     registrar(404, peticion.method, peticion.url);
   }
 });
 
 // ===== SECCIÓN 5 · INICIO =====
-// listen deja al servidor esperando peticiones en el puerto indicado.
-servidor.listen(PUERTO, () => {
-  console.log(`Servidor listo en http://localhost:${PUERTO}`);
+
+// Servidor compatible con Render.
+servidor.listen(PUERTO, '0.0.0.0', () => {
+  console.log(`Servidor listo en el puerto ${PUERTO}`);
+  console.log('Aplicación iniciada correctamente');
   console.log('Para detenerlo presiona Ctrl + C');
 });
